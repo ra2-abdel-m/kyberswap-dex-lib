@@ -1,0 +1,207 @@
+package unipoolv3
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/big"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
+	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/unipool/v3/internal/unipoolv3/revert"
+	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
+	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/testutil"
+)
+
+// chainCase is a pair's state, the live one at a block or one real calls reach on a fork of the chain, and what the
+// deployed pair did with the swaps of some transactions on it.
+type chainCase struct {
+	Name string
+	Pool entity.Pool
+	Txs  []struct {
+		Time  uint64 // block timestamp
+		Swaps []struct {
+			Token0Out bool
+			AmountIn  string
+			AmountOut string            // empty when the pair reverts
+			Revert    string            // the pair's error
+			State     map[string]string // the state's values the swap changed, by path
+		}
+	}
+}
+
+func (c *chainCase) simulator(t testing.TB) *PoolSimulator {
+	sim, err := NewPoolSimulator(c.Pool)
+	require.NoError(t, err)
+	sim.quoteAt = sim.state.ReadAt.Timestamp
+	return sim
+}
+
+func chainCases(t testing.TB) (cases []*chainCase) {
+	raw, err := os.ReadFile("testdata/swaps.jsonl")
+	require.NoError(t, err)
+	for dec := json.NewDecoder(bytes.NewReader(raw)); ; {
+		var c chainCase
+		if err := dec.Decode(&c); err == io.EOF {
+			return cases
+		}
+		require.NoError(t, err)
+		cases = append(cases, &c)
+	}
+}
+
+func amountOutParams(sim *PoolSimulator, token0Out bool, amountIn string) pool.CalcAmountOutParams {
+	in, out := sim.Info.Tokens[0], sim.Info.Tokens[1]
+	if token0Out {
+		in, out = out, in
+	}
+	amount, _ := new(big.Int).SetString(amountIn, 10)
+	return pool.CalcAmountOutParams{TokenAmountIn: pool.TokenAmount{Token: in, Amount: amount}, TokenOut: out}
+}
+
+// Each swap returns the deployed pair's output, or its revert, and UpdateBalance leaves the state the pair left: the
+// next swap of the transaction starts from it.
+func TestPoolSimulator_MatchesTheDeployedPair(t *testing.T) {
+	t.Parallel()
+	for _, c := range chainCases(t) {
+		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
+			orig := c.simulator(t)
+			start := stateValues(t, orig)
+			for i, tx := range c.Txs {
+				sim := orig.CloneState().(*PoolSimulator)
+				sim.quoteAt = tx.Time
+				want := stateValues(t, sim)
+				for j, swap := range tx.Swaps {
+					at := fmt.Sprintf("transaction %d swap %d", i, j)
+					params := amountOutParams(sim, swap.Token0Out, swap.AmountIn)
+					res, err := sim.CalcAmountOut(params)
+					if swap.Revert != "" {
+						require.EqualError(t, err, swap.Revert, at)
+						continue
+					}
+					require.NoError(t, err, at)
+					require.Equal(t, swap.AmountOut, res.TokenAmountOut.Amount.String(), at)
+					sim.UpdateBalance(pool.UpdateBalanceParams{TokenAmountIn: params.TokenAmountIn,
+						TokenAmountOut: *res.TokenAmountOut, Fee: *res.Fee, SwapInfo: res.SwapInfo})
+					for path, value := range swap.State {
+						want[path] = value
+						if value == "" {
+							delete(want, path)
+						}
+					}
+					require.Equal(t, want, stateValues(t, sim), at)
+				}
+			}
+			assert.Equal(t, start, stateValues(t, orig), "a swap on a clone changed the original")
+		})
+	}
+}
+
+// stateValues is the simulator's state as values by path, ticks named by their number.
+func stateValues(t testing.TB, sim *PoolSimulator) map[string]string {
+	raw, err := json.Marshal(sim.state)
+	require.NoError(t, err)
+	var state map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	require.NoError(t, dec.Decode(&state))
+	delete(state, "ReadAt")
+	values := map[string]string{}
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch v := v.(type) {
+		case nil:
+		case map[string]any:
+			for k, x := range v {
+				if k != "Tick" {
+					walk(path+"."+k, x)
+				}
+			}
+		case []any:
+			for i, x := range v {
+				if m, ok := x.(map[string]any); ok && m["Tick"] != nil {
+					walk(fmt.Sprintf("%s.tick%s", path, m["Tick"]), x)
+				} else {
+					walk(fmt.Sprintf("%s.%d", path, i), x)
+				}
+			}
+		default:
+			values[strings.TrimPrefix(path, ".")] = fmt.Sprint(v)
+		}
+	}
+	walk("", state)
+	return values
+}
+
+func TestPoolSimulator_CalcAmountIn(t *testing.T) {
+	t.Parallel()
+	for _, c := range chainCases(t)[:3] { // the three live pairs
+		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
+			testutil.TestCalcAmountIn(t, c.simulator(t))
+		})
+	}
+}
+
+func TestPoolSimulator_CloneIsolation(t *testing.T) {
+	t.Parallel()
+	sim := chainCases(t)[0].simulator(t)
+	testutil.TestCloneIsolation(t, sim, map[string]testutil.CloneOp{
+		"swaps": testutil.SwapOp(amountOutParams(sim, true, "1000000"), amountOutParams(sim, false, "1000000")),
+	})
+}
+
+func TestPoolSimulator_Refusals(t *testing.T) {
+	t.Parallel()
+	c := chainCases(t)[0]
+	sim := c.simulator(t)
+	other := amountOutParams(sim, true, "1")
+	other.TokenOut = "0x0000000000000000000000000000000000000001"
+	for _, params := range []pool.CalcAmountOutParams{other, amountOutParams(sim, true, "0"), amountOutParams(sim, true, "-1"),
+		amountOutParams(sim, true, "340282366920938463463374607431768211456")} { // 2^128
+		_, err := sim.CalcAmountOut(params)
+		assert.Error(t, err)
+		_, err = sim.CalcAmountIn(pool.CalcAmountInParams{TokenAmountOut: params.TokenAmountIn, TokenIn: params.TokenOut})
+		assert.Error(t, err)
+	}
+
+	// a pair that holds less than the output cannot pay it
+	params := amountOutParams(sim, true, "1000000")
+	res, err := sim.CalcAmountOut(params)
+	require.NoError(t, err)
+	short := *sim.state
+	short.Token[0].BalanceOf.SetFromBig(res.TokenAmountOut.Amount)
+	sim.state = &short
+	_, err = sim.CalcAmountOut(params)
+	assert.NoError(t, err)
+	short.Token[0].BalanceOf.SubUint64(&short.Token[0].BalanceOf, 1)
+	_, err = sim.CalcAmountOut(params)
+	assert.ErrorIs(t, err, revert.ErrOutputNotHeld)
+
+	p := c.Pool
+	p.Extra = strings.Replace(p.Extra, `"codehash":"0xd1`, `"codehash":"0xd2`, 1)
+	_, err = NewPoolSimulator(p)
+	assert.ErrorIs(t, err, ErrUnsupportedImplementation)
+	p.Extra = "{}"
+	_, err = NewPoolSimulator(p)
+	assert.ErrorIs(t, err, ErrStateMissing)
+}
+
+func BenchmarkCalcAmountOut(b *testing.B) {
+	for _, c := range chainCases(b) {
+		b.Run(c.Name, func(b *testing.B) {
+			sim := c.simulator(b)
+			params := amountOutParams(sim, true, "1000000")
+			for b.Loop() {
+				_, _ = sim.CalcAmountOut(params)
+			}
+		})
+	}
+}

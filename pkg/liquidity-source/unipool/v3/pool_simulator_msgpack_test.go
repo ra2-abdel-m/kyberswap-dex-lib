@@ -1,0 +1,39 @@
+package unipoolv3_test
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
+	unipoolv3 "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/unipool/v3"
+	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/msgpack"
+	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
+)
+
+// A simulator and the one a swap left come back whole from pkg/msgpack, which the router receives them through.
+func TestPoolSimulator_Msgpack(t *testing.T) {
+	t.Parallel()
+	raw, err := os.Open("testdata/swaps.jsonl")
+	require.NoError(t, err)
+	defer func() { _ = raw.Close() }()
+	var c struct{ Pool entity.Pool }
+	require.NoError(t, json.NewDecoder(raw).Decode(&c))
+	sim, err := unipoolv3.NewPoolSimulator(c.Pool)
+	require.NoError(t, err)
+
+	swapped := sim.CloneState()
+	in := pool.TokenAmount{Token: c.Pool.Tokens[0].Address, Amount: sim.GetReserves()[0].Rsh(sim.GetReserves()[0], 12)}
+	res, err := swapped.CalcAmountOut(pool.CalcAmountOutParams{TokenAmountIn: in, TokenOut: c.Pool.Tokens[1].Address})
+	require.NoError(t, err)
+	swapped.UpdateBalance(pool.UpdateBalanceParams{TokenAmountIn: in, TokenAmountOut: *res.TokenAmountOut, SwapInfo: res.SwapInfo})
+
+	want := map[string]pool.IPoolSimulator{"read": sim, "swapped": swapped}
+	encoded, err := msgpack.EncodePoolSimulatorsMap(want)
+	require.NoError(t, err)
+	got, err := msgpack.DecodePoolSimulatorsMap(encoded)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
