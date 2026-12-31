@@ -75,8 +75,8 @@ func (w *Work) wrote(grid uint8, tick int32) {
 const pauseSwap uint64 = 1 << 0
 
 // SwapExactIn simulates swapWithHint({amountIn, 0, isToken0Out, …}, 0) on st in a block at timestamp now, exactly as
-// the deployed pair executes it. amountIn is a uint128 and now at least st.ReadAt.Timestamp. The hint only moves where
-// the pair's search starts: any other one gives the same result.
+// the pair executes it. amountIn is a uint128 and now at least st.ReadAt.Timestamp. The hint only moves where the pair's
+// search starts: any other one gives the same result.
 //
 // It never writes st: the result's Post is the state after the swap. On a swap the pair refuses, the error is the
 // *revert.Error the pair reverts with; revert.ErrInternal wraps a defect of the port, never a refusal of the pair.

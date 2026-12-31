@@ -125,7 +125,7 @@ func BracketFloor(gamma, d *uint256.Int) uint256.Int {
 }
 
 // SolvePositioning narrows a caller-supplied valid bracket to the x0 where get_p = targetP (Illinois regula
-// falsi, every 4th step a bisection), to POSITIONING_TOL. The weight subtractions underflow on an invalid bracket.
+// falsi, every 4th step a bisection), to POSITIONING_TOL_WAD. The weight subtractions underflow on an invalid bracket.
 //
 // port of UniPoolPairEffectiveState.solvePositioning.
 func SolvePositioning(steps *Steps, ann, gamma, d, targetP *uint256.Int, b Bracket) Bracket {
