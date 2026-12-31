@@ -7,7 +7,7 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/unipool/v3/internal/unipoolv3/tickmath"
 )
 
-// The storage layout solc reports for the deployed pair.
+// The storage layout solc reports for the pair.
 
 // Members' slots from their struct's first, and structs' sizes.
 const (

@@ -81,7 +81,7 @@ func chunks(data []byte) func(func(common.Hash) bool) {
 	}
 }
 
-// tracker is a tracker reading the node, for the implementation code it serves now and the deployed pairs' own code.
+// tracker is a tracker reading the node, for the implementation code it serves now and the pairs' own code.
 func (n *node) tracker(t *testing.T) *PoolTracker {
 	server := rpc.NewServer()
 	require.NoError(t, server.RegisterName("eth", n))
@@ -101,6 +101,7 @@ func TestPoolTracker(t *testing.T) {
 		}
 	}
 	require.NotNil(t, want)
+	want.Pool = tracked(t, want.Pool)
 	created := want.Pool
 	created.Extra, created.StaticExtra, created.BlockNumber = "{}", `{"creationBlock":26527061}`, 26527061
 
@@ -115,6 +116,8 @@ func TestPoolTracker(t *testing.T) {
 	assert.Equal(t, &[2][2]int64{{4_725, -3_775}, {8_709, -2_091}}, extra.TokenGasSkew) // USDC, USDT
 	assert.Equal(t, want.Pool.BlockNumber, first.BlockNumber)
 	assert.Equal(t, want.Pool.Reserves, first.Reserves)
+	_, err = NewPoolSimulator(first)
+	require.NoError(t, err)
 
 	next, err := tr.GetNewPoolState(t.Context(), first, pool.GetNewPoolStateParams{})
 	require.NoError(t, err)

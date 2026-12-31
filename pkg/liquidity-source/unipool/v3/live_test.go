@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -15,13 +16,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sdk "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/unipool/v3/internal/unipoolv3"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/unipool/v3/internal/unipoolv3/revert"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/testutil"
 )
 
-// TestLive reads each deployed pair as the tracker does and swaps random amounts on it, by eth_call at the block read and
-// in the simulator: both must give the same output or the same revert.
+// TestLive reads each live pair as the tracker does and swaps random amounts on it, by eth_call at the block read and in
+// the simulator: both must give the same output or the same revert. A pair whose beacon serves other code than this
+// source ports has nothing to compare: it must come back without a state, so not quoted, and its test is then skipped.
 func TestLive(t *testing.T) {
 	t.Parallel()
 	// the storage slots of balanceOf and allowance
@@ -43,6 +46,12 @@ func TestLive(t *testing.T) {
 			require.NoError(t, err)
 			p, err := tr.GetNewPoolState(t.Context(), createdPools(t)[i], pool.GetNewPoolStateParams{})
 			require.NoError(t, err)
+			if served := servedCodehash(t, live); served != sdk.ImplementationCodehash {
+				_, err := NewPoolSimulator(p)
+				require.ErrorIs(t, err, ErrStateMissing)
+				t.Skipf("the pair is refused: its beacon serves the code %s, this source ports %s", served,
+					sdk.ImplementationCodehash)
+			}
 			sim, err := NewPoolSimulator(p)
 			require.NoError(t, err)
 			sim.quoteAt = sim.state.ReadAt.Timestamp
@@ -99,6 +108,17 @@ func TestLive(t *testing.T) {
 			}
 		})
 	}
+}
+
+// servedCodehash is the hash of the code the pairs' beacon serves now.
+func servedCodehash(t *testing.T, live *testutil.LiveClient) string {
+	beacon := common.HexToAddress(testConfig().BeaconAddress)
+	implementation, err := live.Eth.CallContract(t.Context(),
+		ethereum.CallMsg{To: &beacon, Data: hexutil.MustDecode("0x5c60da1b")}, nil) // implementation()
+	require.NoError(t, err)
+	code, err := live.Eth.CodeAt(t.Context(), common.BytesToAddress(implementation), nil)
+	require.NoError(t, err)
+	return crypto.Keccak256Hash(code).Hex()
 }
 
 // revertArgs are the types of the arguments of the reverts that carry any.
