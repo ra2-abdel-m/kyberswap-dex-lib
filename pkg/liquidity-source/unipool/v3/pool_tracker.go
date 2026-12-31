@@ -18,6 +18,7 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/unipool/v3/internal/unipoolv3/tracker"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 	pooltrack "github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool/tracker"
+	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/eth"
 )
 
 type PoolTracker struct {
@@ -47,11 +48,12 @@ func NewPoolTracker(config *Config, ethrpcClient *ethrpc.Client) (*PoolTracker, 
 }
 
 // GetNewPoolState reads the pair's whole swap state at the node's latest block, from that block's storage alone; a node
-// behind the pool's last read leaves the pool as it is. A pair whose own code is not the beacon proxy, or whose beacon
-// serves code this source does not port, loses its state, and is not quoted until a later read finds the ported code
-// again.
-func (t *PoolTracker) GetNewPoolState(ctx context.Context, p entity.Pool, _ pool.GetNewPoolStateParams) (entity.Pool,
-	error) {
+// behind the pool's last read leaves the pool as it is, and one behind the logs that asked for the read, or behind the
+// pool itself when it has no state, is an error: it has not seen what they changed. A pair whose own code is not the
+// beacon proxy, or whose beacon serves code this source does not port, loses its state, and is not quoted until a later
+// read finds the ported code again.
+func (t *PoolTracker) GetNewPoolState(ctx context.Context, p entity.Pool, params pool.GetNewPoolStateParams) (
+	entity.Pool, error) {
 	lg := logger.WithFields(logger.Fields{"dexId": t.config.DexID, "pool": p.Address})
 	start := time.Now()
 	var extra Extra
@@ -62,8 +64,12 @@ func (t *PoolTracker) GetNewPoolState(ctx context.Context, p entity.Pool, _ pool
 	if extra.Codehash == sdk.ImplementationCodehash {
 		last = extra.State
 	}
+	due := eth.GetLatestBlockNumberFromLogs(params.Logs)
+	if last == nil {
+		due = max(due, p.BlockNumber)
+	}
 
-	state, err := t.reader.Read(ctx, common.HexToAddress(p.Address), last)
+	state, err := t.reader.Read(ctx, common.HexToAddress(p.Address), last, due)
 	if errors.Is(err, tracker.ErrBehind) {
 		lg.WithFields(logger.Fields{"err": err}).Info("skip update")
 		return p, nil
