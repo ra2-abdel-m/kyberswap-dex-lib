@@ -147,8 +147,8 @@ func hintChangesNothing(t *testing.T, sim *PoolSimulator, token0Out bool, amount
 
 // The gas estimate against what a route paid for each swap, each input pulled just before its swap, on states of the
 // three pairs none of which the estimate was fitted on, the first swaps of the transactions and the later ones apart: on
-// this fixture, each median reads at most 1% high and 3% low, half of the estimates are within 3% of the gas paid, at
-// most 2% read more than 10% high and 3% more than 15% low, and none is 30% off.
+// this fixture, no median reads high nor more than 3% low, half of the estimates are within 3% of the gas paid, at most
+// 2% read more than 10% high and 3% more than 15% low, and none is 30% off.
 func TestPoolSimulator_Gas(t *testing.T) {
 	t.Parallel()
 	var first, later []float64
@@ -191,7 +191,7 @@ func TestPoolSimulator_Gas(t *testing.T) {
 		median, n := errs[len(errs)/2], float64(len(errs))
 		t.Logf("%s: %d, median %.4f, median miss %.4f, %.4f more than 10%% high, %.4f more than 15%% low", name, len(errs),
 			median, misses[len(misses)/2], float64(high)/n, float64(low)/n)
-		assert.True(t, -0.03 <= median && median <= 0.01, "%s: median error %.4f", name, median)
+		assert.True(t, -0.03 <= median && median <= 0, "%s: median error %.4f", name, median)
 		assert.Less(t, misses[len(misses)/2], 0.03, "%s: median miss", name)
 		assert.LessOrEqual(t, float64(high)/n, 0.02, "%s: more than 10%% high", name)
 		assert.LessOrEqual(t, float64(low)/n, 0.03, "%s: more than 15%% low", name)
