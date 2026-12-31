@@ -9,8 +9,8 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/unipool/v3/internal/unipoolv3/supplyindex"
 )
 
-// UniPoolPairLiquidate: the liquidations due before a swap. stabilizeEntryFencedOut is the swap's entry: the accrual, the
-// bounded liquidation passes, then the refusal of an output side left with parked liquidations.
+// UniPoolPairLiquidate: the liquidations due before a swap. stabilizeEntryFencedOut is the swap's entry while a loan is
+// open: the accrual, the bounded liquidation passes, then the refusal of an output side left with parked liquidations.
 //
 // The Solidity memory structs are passed by pointer where an internal call shares them, and by value where the source
 // copies them.
@@ -121,9 +121,10 @@ type planSolves struct {
 	RebasedReserve0, RebasedReserve1 uint256.Int // uint128
 }
 
-// stabilizeEntryFencedOut is the swap's preamble: the accrual, the bounded settle, and the fence that refuses a swap
-// taking OUT a side the walk left parked (LiquidationParked). A first pass whose summed spend reaches the budget
-// re-reads each side's due ticks at the commit, so the other side's spend never opens this side's fence.
+// stabilizeEntryFencedOut is the preamble of a swap on a pair with a loan open: the accrual, the bounded settle, and the
+// fence that refuses a swap taking OUT a side the walk left parked (LiquidationParked). A first pass whose summed spend
+// reaches the budget re-reads each side's due ticks at the commit, so the other side's spend never opens this side's
+// fence.
 //
 // port of UniPoolPairLiquidate.stabilizeEntryFencedOut.
 func (x *call) stabilizeEntryFencedOut(isToken0Out bool) {

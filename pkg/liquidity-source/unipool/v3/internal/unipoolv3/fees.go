@@ -24,6 +24,21 @@ type feeParams struct {
 	PriceSell             uint256.Int
 }
 
+// staticSwapFeePips is swapFeePips where the rate is amount-independent (static): the LP rate plus the protocol's,
+// checked below PIPS. static is false, and the rate zero, with a dynamic fee or a utilization surcharge.
+//
+// port of UniPoolPairFees._staticSwapFeePips.
+func (x *call) staticSwapFeePips() (static bool, totalSwapFeePips uint32) {
+	p := &x.s.Pair
+	if p.SwapFeeGamma != 0 || p.UtilizationFeeMaxPips != 0 {
+		return false, 0
+	}
+	// _checkedRate(uint256(s.lpSwapFeePips) + s.protocolSwapFeePips)
+	lp, protocol := word(uint64(p.LpSwapFeePips)), word(uint64(p.ProtocolSwapFeePips))
+	rate := fp.Add(&lp, &protocol)
+	return true, checkedRate(&rate)
+}
+
 // swapFeePips is the total fee rate a swap charges on its gross input, resolved once on the pre-swap state.
 //
 // port of UniPoolPairFees.swapFeePips and fillFeeSnapshot.
@@ -107,7 +122,7 @@ func totalSwapFeePips(steps *curve.Steps, c *curve.State, i uint8, amountIn *uin
 
 // curveState is the Curve V2 pricing state from storage, ramp-aware.
 //
-// port of UniPoolPairFees._curveState and UniPoolPairSweep._curveState.
+// port of UniPoolPairFees._curveState and UniPoolPairPriceEma._curveWithDFromStorage.
 func (x *call) curveState() curve.State {
 	ann, gamma, d := x.currentAGammaAndD()
 	p := &x.s.Pair

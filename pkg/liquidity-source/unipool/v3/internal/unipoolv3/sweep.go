@@ -241,11 +241,8 @@ func (x *call) preparePass(side uint8, isToken0Out bool, net *uint256.Int, ctx *
 // the stale classifier's spot, and whether the basis moved off the raw reserves (anchored).
 //
 // port of UniPoolPairSweep._readBasis.
-func (x *call) readBasis(isToken0Out bool, ctx *sweepCtx, p *sweepPass) bool {
-	raw := x.curveState()
-	var spotOk bool
-	p.Curve, p.ReserveD, spotOk, ctx.Spot0 = x.sweepBasis(&raw, isToken0Out)
-	ctx.Anchored = !p.Curve.Reserve0.Eq(&raw.Reserve0) || !p.Curve.Reserve1.Eq(&raw.Reserve1)
+func (x *call) readBasis(isToken0Out bool, ctx *sweepCtx, p *sweepPass) (spotOk bool) {
+	p.Curve, p.ReserveD, spotOk, ctx.Spot0, ctx.Anchored = x.sweepBasisOnStoredCurve(isToken0Out)
 	return spotOk
 }
 

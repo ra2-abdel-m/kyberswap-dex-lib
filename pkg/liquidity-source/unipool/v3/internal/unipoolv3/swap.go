@@ -149,11 +149,11 @@ func (x *call) swap(isToken0Out bool, amountIn *uint256.Int, res *SwapResult) {
 		revert.Throw(revert.ErrUniPoolPairInvalidAmount)
 	}
 	// settle the liquidation backlog first; parked fence on the OUT side only
-	x.stabilizeEntryFencedOut(isToken0Out)
+	x.stabilizeSwapEntry(isToken0Out)
 	out, in := sides(isToken0Out)
 
-	// uint24 totalSwapFeePips = Fees.swapFeePips(s, params.isToken0Out, params.amountIn)
-	totalSwapFeePips := x.swapFeePips(isToken0Out, amountIn)
+	// uint24 totalSwapFeePips = _swapFeePips(s, params.isToken0Out, params.amountIn)
+	totalSwapFeePips := x.resolveSwapFeePips(isToken0Out, amountIn)
 	// uint256 net = uint256(params.amountIn) * (PIPS - totalSwapFeePips) / PIPS
 	rate := word(uint64(totalSwapFeePips))
 	keep := fp.Sub(fp.PIPS, &rate)
@@ -181,6 +181,31 @@ func (x *call) swap(isToken0Out bool, amountIn *uint256.Int, res *SwapResult) {
 	emitSwap(&sw)
 	// the plan counts in-path walls filled, at most maxFillTicks (a uint16): the cast keeps it whole
 	res.KStar = uint16(sw.Plan)
+}
+
+// stabilizeSwapEntry is the swap's preamble: stabilizeEntryFencedOut with a loan open on either side, else the accrual
+// alone, which leaves neither side parked.
+//
+// port of UniPoolPairSwap._stabilizeEntryFencedOut.
+func (x *call) stabilizeSwapEntry(isToken0Out bool) {
+	if x.hasLoans(0) || x.hasLoans(1) {
+		x.stabilizeEntryFencedOut(isToken0Out)
+		return
+	}
+	x.updateState()
+	x.s.Tx.Parked = [2]bool{}
+}
+
+// resolveSwapFeePips is the total fee rate of the swap: the amount-independent one where the pair has it, else
+// swapFeePips.
+//
+// port of UniPoolPairSwap._swapFeePips.
+func (x *call) resolveSwapFeePips(isToken0Out bool, amountIn *uint256.Int) uint32 {
+	static, totalSwapFeePips := x.staticSwapFeePips()
+	if !static {
+		totalSwapFeePips = x.swapFeePips(isToken0Out, amountIn)
+	}
+	return totalSwapFeePips
 }
 
 // emitSwap is the Swap event's two checked expressions, in their order: the maker fee's cast, then wallOut's
