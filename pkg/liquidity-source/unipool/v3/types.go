@@ -16,7 +16,8 @@ type Extra struct {
 }
 
 type StaticExtra struct {
-	// CreationBlock is the block the pair was created in.
+	// CreationBlock is the block the pair was created in. The tracker reads the latest block alone and does not use it:
+	// an earlier version, which a service can go back to, starts its scan of the pair's logs there.
 	CreationBlock uint64 `json:"creationBlock"`
 }
 

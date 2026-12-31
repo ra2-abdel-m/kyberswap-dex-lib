@@ -133,8 +133,8 @@ type Token struct {
 // ExecGrid is one side's exec grid: TokenStorage.execTick, execTickDead, execVersions and execBitmap.
 type ExecGrid struct {
 	// Ticks are ascending by tick: the ticks set in either side's bitmap and the ticks sharing their version words, each
-	// where its bitmap bit is set or its tags or buckets are not zero (a fill flips an order's proceeds onto the other
-	// side at the same tick, where its bit can be clear). No swap walks a tick whose bits are both clear.
+	// where its bitmap bit is set or its versions, tags or buckets are not zero (a fill flips an order's proceeds onto
+	// the other side at the same tick, where its bit can be clear). No swap walks a tick whose bits are both clear.
 	Ticks []ExecTick
 
 	owned bool // Ticks are the running swap's own copy (edit)

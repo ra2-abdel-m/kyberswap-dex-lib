@@ -7,7 +7,8 @@ import (
 )
 
 // The tick grids. The pair finds its ticks in a bitmap and keeps a version of each limit-order tick, bumped when a fill
-// consumes it; the state holds every tick in order, at its current version.
+// consumes it; the state holds, in order, the ticks set in a bitmap and, for limit orders, those sharing their version
+// words, at their current versions.
 
 // maxVersion is UniPoolPairExecVersions.MAX_VERSION, (1 << 60) − 1.
 const maxVersion = 1<<60 - 1
