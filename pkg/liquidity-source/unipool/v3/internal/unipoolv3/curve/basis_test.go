@@ -82,9 +82,14 @@ func TestWalkEndSpot_AdmittedD(t *testing.T) {
 		require.Equal(t, up, WalkEndSpot(&c, false))
 	}
 
-	// 4·x0·x1 = D² to the unit
-	c = State{Ann: ann100, Gamma: u64(10_000_000_000), PriceScale: *wad, D: twoWad, Precision0: one, Precision1: one,
-		Reserve0: *wad, Reserve1: *wad}
-	require.Equal(t, *wad, WalkEndSpot(&c, true))
-	require.Equal(t, *wad, WalkEndSpot(&c, false))
+	// 4·x0·x1 = D² to the unit, away from the balance, where the spot tells which D it was read on: that D is admitted,
+	// one unit less is not
+	c = State{Ann: ann100, Gamma: u64(10_000_000_000), PriceScale: *wad, D: dec("1200000000000000000"), Precision0: one,
+		Precision1: one, Reserve0: dec("400000000000000000"), Reserve1: dec("900000000000000000")}
+	under := c
+	under.D = dec("1199999999999999999")
+	for _, isToken0Out := range []bool{true, false} {
+		require.Equal(t, dec("995864350703060380"), WalkEndSpot(&c, isToken0Out))
+		require.Equal(t, dec("995864350697587230"), WalkEndSpot(&under, isToken0Out))
+	}
 }
