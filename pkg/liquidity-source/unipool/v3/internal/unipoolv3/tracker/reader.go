@@ -72,8 +72,9 @@ func headerCall(block string, out **header) rpc.BatchElem {
 // Read reads the pair's state at the node's latest block: every read names that block's hash, so the state is one
 // block's or an error. The ticks are found in the pair's storage at that block alone: those set in its four bitmaps,
 // the only ones a swap walks, and those sharing their version words. No log is read: a read needs no block but the
-// latest, after a reorg as on a first read. prev is the last read, whose state a node behind it must not replace, and due
-// the block the read must reach: a node behind it has not seen what it was asked for.
+// latest, after a reorg as on a first read. prev is the last read, whose state a node behind it must not replace and
+// whose ticks' slots are read ahead, and due the block the read must reach: a node behind it has not seen what it was
+// asked for.
 func (r *Reader) Read(ctx context.Context, pair common.Address, prev *unipoolv3.State, due uint64) (*unipoolv3.State,
 	error) {
 	var head *header
@@ -103,7 +104,13 @@ func (r *Reader) Read(ctx context.Context, pair common.Address, prev *unipoolv3.
 		check = append(check, rpc.BatchElem{Method: "eth_getCode", Args: []any{pair, w.at}, Result: &code})
 	}
 	var walk tickWalk
-	if err := w.fetch(ctx, append(scalarSlots(), walk.slots(w)...), check...); err != nil {
+	first := append(scalarSlots(), walk.slots(w)...)
+	if prev != nil {
+		first = append(first, readAhead(prev)...)
+		slices.SortFunc(first, func(a, b uint256.Int) int { return a.Cmp(&b) })
+		first = slices.Compact(first)
+	}
+	if err := w.fetch(ctx, first, check...); err != nil {
 		return nil, err
 	}
 	if !proxied {
