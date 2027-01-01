@@ -48,7 +48,7 @@ func interpolate(initial, future uint64, elapsed, totalTime *uint256.Int) uint25
 // currentAGammaAndD is the current (ann, gamma, D): the checkpoint while its stamp matches (or it is zero), else a
 // re-solve of the committed reserves, else (drained or degenerate) the checkpoint kept.
 //
-// port of UniPoolPairRamp.currentAGammaAndD.
+// port of UniPoolPairRamp.currentAGammaAndD and _currentAGammaAndD.
 func (x *call) currentAGammaAndD() (ann, gamma, d uint256.Int) {
 	p := &x.s.Pair
 	ann, gamma = x.rampedAGamma()

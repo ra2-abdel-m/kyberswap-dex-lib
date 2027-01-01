@@ -24,7 +24,7 @@ const (
 var (
 	priceTolWad       = u64(1_000_000)           // PRICE_TOL_WAD, 1e-12
 	positioningTolWad = u64(1_000_000_000)       // POSITIONING_TOL_WAD, 1e-9
-	fastTolDiv        = u64(100_000_000_000_000) // FAST_TOL_DIV, 1e14
+	FastTolDiv        = u64(100_000_000_000_000) // FAST_TOL_DIV, 1e14
 	canonGuessTolDiv  = u64(10_000_000_000)      // CANON_GUESS_TOL_DIV, 1e10
 	billion           = u64(1_000_000_000)       // the nudge step's 1e9
 	fortyNinetySix    = u64(4096)                // the walk-down step divisor
@@ -125,7 +125,7 @@ func BracketFloor(gamma, d *uint256.Int) uint256.Int {
 }
 
 // SolvePositioning narrows a caller-supplied valid bracket to the x0 where get_p = targetP (Illinois regula
-// falsi, every 4th step a bisection), to POSITIONING_TOL. The weight subtractions underflow on an invalid bracket.
+// falsi, every 4th step a bisection), to POSITIONING_TOL_WAD. The weight subtractions underflow on an invalid bracket.
 //
 // port of UniPoolPairEffectiveState.solvePositioning.
 func SolvePositioning(steps *Steps, ann, gamma, d, targetP *uint256.Int, b Bracket) Bracket {
@@ -229,7 +229,7 @@ func TryFastReconstruct(steps *Steps, ann, gamma, d, targetP *uint256.Int, favor
 
 // tryFastReconstruct is TryFastReconstruct's solve, which a Memo replays.
 func tryFastReconstruct(steps *Steps, ann, gamma, d, targetP *uint256.Int, favorCredit bool, uWarm *uint256.Int) (ok bool, x0, x1, p uint256.Int) {
-	found, xr := fastSolve(steps, ann, gamma, d, targetP, uWarm, &fastTolDiv)
+	found, xr := fastSolve(steps, ann, gamma, d, targetP, uWarm, &FastTolDiv)
 	if !found {
 		return false, zero, zero, zero
 	}

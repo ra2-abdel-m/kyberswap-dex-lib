@@ -19,12 +19,24 @@ func SpotFromGetP(getPWad, priceScale *uint256.Int, roundUp bool) uint256.Int {
 	return fp.FullMulDiv(getPWad, priceScale, wad)
 }
 
-// WalkEndSpot is the marginal spot where an anchored leg on curve stopped, on its cached d, rounded outward in the
-// walk's direction (up for a token1-out leg).
+// WalkEndSpot is the marginal spot where an anchored leg on curve stopped, on its cached d raised to the least one its
+// balances admit, rounded outward in the walk's direction (up for a token1-out leg).
 //
 // port of UniPoolPairPriceEma._walkEndSpot.
 func WalkEndSpot(c *State, isToken0Out bool) uint256.Int {
-	p := GetPOnCachedD(c)
+	value0, value1 := ValueBalances(c)
+	d := c.D
+	// K0 = 4·x0·x1/D² is at most 1 on the invariant: the leg's rounding can leave the cached d too low
+	k0Num := fp.Mul(&four, &value0)
+	k0Num = fp.Mul(&k0Num, &value1)
+	if dd := fp.Mul(&d, &d); k0Num.Gt(&dd) {
+		// d = 2 * sqrt(value0 * value1) + 2
+		product := fp.Mul(&value0, &value1)
+		root := fp.Sqrt(&product)
+		d = fp.Mul(&two, &root)
+		d = fp.Add(&d, &two)
+	}
+	p := GetP(&c.Ann, &c.Gamma, &value0, &value1, &d)
 	return SpotFromGetP(&p, &c.PriceScale, !isToken0Out)
 }
 

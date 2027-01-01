@@ -674,9 +674,9 @@ func (x *call) quoteSubBucket(ctx *sweepCtx, side uint8, sb *SubBucket, b *uint2
 	p.InRemaining = fp.Sub(&p.InRemaining, &f.FlowUsed)
 }
 
-// curveInputToPrice is the net raw IN input that moves the planning curve's spot to b (zero when already past it), and
-// whether b is inside the reconstruction bracket: the fast closed-probe solve warm-started from the memo, else the
-// bracketed Illinois solve seeded from it; on the canonical point in POS_SNAP mode.
+// curveInputToPrice is the net raw IN input that moves the planning curve's spot to b (zero when already past it, or as
+// routedInput drops it), and whether b is inside the reconstruction bracket: the fast closed-probe solve warm-started
+// from the memo, else the bracketed Illinois solve seeded from it; on the canonical point in POS_SNAP mode.
 //
 // port of UniPoolPairSweepPlan._curveInputToPrice.
 func curveInputToPrice(steps *curve.Steps, ctx *sweepCtx, c *curve.State, b *uint256.Int, memo *curve.Bracket, mode uint8) (
@@ -738,7 +738,27 @@ func curveInputToPrice(steps *curve.Steps, ctx *sweepCtx, c *curve.State, b *uin
 			netIn = fp.Sub(&targetRaw1, &c.Reserve1)
 		}
 	}
-	return netIn, ok
+	return routedInput(steps, ctx, c, &netIn), ok
+}
+
+// routedInput is a positioning input the sweep routes: netIn, or zero when it is under the fast solve's width and the
+// curve cannot price it. A planning curve already standing at the target still gets a second solve of that price, whose
+// noise is such an input.
+//
+// port of UniPoolPairSweepPlan._routedInput.
+func routedInput(steps *curve.Steps, ctx *sweepCtx, c *curve.State, netIn *uint256.Int) uint256.Int {
+	reserveIn := &c.Reserve1
+	if ctx.InCoin == 0 {
+		reserveIn = &c.Reserve0
+	}
+	// netIn == 0 || netIn >= reserveIn / EffState.FAST_TOL_DIV
+	if width := fp.Div(reserveIn, &curve.FastTolDiv); netIn.IsZero() || !netIn.Lt(&width) {
+		return *netIn
+	}
+	if _, priced := curve.TryGetDy(steps, c, ctx.InCoin, ctx.OutCoin, netIn); !priced {
+		return zero
+	}
+	return *netIn
 }
 
 // snap arms the memo with the canonical lattice point of a solve's landing; false when the lattice holds none on the

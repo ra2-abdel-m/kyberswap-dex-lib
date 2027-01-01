@@ -241,11 +241,8 @@ func (x *call) preparePass(side uint8, isToken0Out bool, net *uint256.Int, ctx *
 // the stale classifier's spot, and whether the basis moved off the raw reserves (anchored).
 //
 // port of UniPoolPairSweep._readBasis.
-func (x *call) readBasis(isToken0Out bool, ctx *sweepCtx, p *sweepPass) bool {
-	raw := x.curveState()
-	var spotOk bool
-	p.Curve, p.ReserveD, spotOk, ctx.Spot0 = x.sweepBasis(&raw, isToken0Out)
-	ctx.Anchored = !p.Curve.Reserve0.Eq(&raw.Reserve0) || !p.Curve.Reserve1.Eq(&raw.Reserve1)
+func (x *call) readBasis(isToken0Out bool, ctx *sweepCtx, p *sweepPass) (spotOk bool) {
+	p.Curve, p.ReserveD, spotOk, ctx.Spot0, ctx.Anchored = x.sweepBasisOnStoredCurve(isToken0Out)
 	return spotOk
 }
 
@@ -749,14 +746,15 @@ func (x *call) fillSubBucket(ctx *sweepCtx, side uint8, tick int32, sb *SubBucke
 	return resting
 }
 
-// lentDeliveryCap is the lent sub-bucket's delivery cap: the lent deliverable plus the front, clamped by the capacity
-// headroom (unless the budget is lifted) and by the growth funding.
+// lentDeliveryCap is the lent sub-bucket's delivery cap: the lent deliverable, clamped by the capacity headroom (unless
+// the budget is lifted) and by the growth funding.
 //
 // port of UniPoolPairSweep._lentDeliveryCap.
 func lentDeliveryCap(bucket *ExecBucket, o *orderFill, p *sweepPass, factor *uint256.Int) uint256.Int {
 	restingPrincipal := execmath.BucketResting(&bucket.OrderYieldPrincipalNorm, factor)
 	restingGrowth := fp.ZeroFloorSub(&o.YieldValue, &restingPrincipal)
-	deliveryCap := fp.Add(&p.LentBudget, &p.FrontBudget)
+	// never plus the front budget: a front is paid from this same cash
+	deliveryCap := p.LentBudget
 	budget := p.CapacityBudget
 	if !budget.Eq(&fp.MaxUint256) {
 		// a growing wall's value tops its principal: its whole consume charges the custody past the principal
@@ -844,12 +842,11 @@ func consumeFillBudgets(bucket *ExecBucket, o *orderFill, p *sweepPass, isLent b
 	p.SurplusBudget = fp.ZeroFloorSub(&p.SurplusBudget, &growthPaid)
 	fronted := fp.Min(&unfunded, &p.FrontBudget)
 	p.FrontBudget = fp.Sub(&p.FrontBudget, &fronted)
-	// the physical (non-fronted) delivery from the fill's OWN sub-budget
-	physicalDraw := fp.ZeroFloorSub(&o.FilledInput, &fronted)
+	// the whole delivery draws the fill's OWN sub-budget: the fronted growth is paid from the same cash
 	if isLent {
-		p.LentBudget = fp.ZeroFloorSub(&p.LentBudget, &physicalDraw)
+		p.LentBudget = fp.ZeroFloorSub(&p.LentBudget, &o.FilledInput)
 	} else {
-		p.DeadBudget = fp.ZeroFloorSub(&p.DeadBudget, &physicalDraw)
+		p.DeadBudget = fp.ZeroFloorSub(&p.DeadBudget, &o.FilledInput)
 	}
 	// a LENT sub-bucket consumed whole sheds its whole custody mirror
 	yieldPrincipalFilled = fp.Max(&yieldPrincipalFilled, &o.CustodyDebit)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/holiman/uint256"
@@ -84,7 +85,7 @@ func chunks(data []byte) func(func(common.Hash) bool) {
 	}
 }
 
-// tracker is a tracker reading the node, for the implementation code it serves now and the deployed pairs' own code.
+// tracker is a tracker reading the node, for the implementation code it serves now and the pairs' own code.
 func (n *node) tracker(t *testing.T) *PoolTracker {
 	server := rpc.NewServer()
 	require.NoError(t, server.RegisterName("eth", n))
@@ -110,10 +111,11 @@ func TestPoolTracker(t *testing.T) {
 		}
 	}
 	require.NotNil(t, want)
+	want.Pool = tracked(t, want.Pool)
 	created := want.Pool
 	created.Extra, created.StaticExtra, created.BlockNumber = "{}", `{"creationBlock":26527061}`, 26527061
 
-	// the pair's state from its creation, then again from there
+	// a pair with no state yet, then one with the state just read
 	n := newNode(t)
 	tr := n.tracker(t)
 	first, err := tr.GetNewPoolState(t.Context(), created, pool.GetNewPoolStateParams{})
@@ -124,6 +126,8 @@ func TestPoolTracker(t *testing.T) {
 	assert.Equal(t, &[2][2]int64{{4_725, -3_775}, {8_709, -2_091}}, extra.TokenGasSkew) // USDC, USDT
 	assert.Equal(t, want.Pool.BlockNumber, first.BlockNumber)
 	assert.Equal(t, want.Pool.Reserves, first.Reserves)
+	_, err = NewPoolSimulator(first)
+	require.NoError(t, err)
 
 	n.trips.Store(0)
 	next, err := tr.GetNewPoolState(t.Context(), first, pool.GetNewPoolStateParams{})
@@ -138,12 +142,34 @@ func TestPoolTracker(t *testing.T) {
 	require.NoError(t, err)
 	assertState(t, want.Pool, next)
 
-	// a node behind the last read
+	// a log of a block the node has not reached: the state it holds is older than what the log changed
+	logAt := func(block hexutil.Uint64) pool.GetNewPoolStateParams {
+		return pool.GetNewPoolStateParams{Logs: []types.Log{{BlockNumber: uint64(block)}}}
+	}
+	late, err := tr.GetNewPoolState(t.Context(), next, logAt(n.Head.Number+1))
+	require.Error(t, err)
+	assert.Equal(t, next, late)
+	next, err = tr.GetNewPoolState(t.Context(), next, logAt(n.Head.Number))
+	require.NoError(t, err)
+	assertState(t, want.Pool, next)
+
+	// a node behind the last read, then behind a newer log too
 	n.Head.Number--
 	behind, err := tr.GetNewPoolState(t.Context(), next, pool.GetNewPoolStateParams{})
 	require.NoError(t, err)
 	assert.Equal(t, next, behind)
+	behind, err = tr.GetNewPoolState(t.Context(), next, logAt(n.Head.Number+2))
+	require.Error(t, err)
+	assert.Equal(t, next, behind)
 	assert.Equal(t, 1, n.proxied, "the pair's own code is read once")
+
+	// a node that has not reached the block a pair was created in has no code for it: not a pair to refuse
+	n = newNode(t)
+	tr = n.tracker(t)
+	n.Proxy, n.Head.Number = nil, 26527060
+	early, err := tr.GetNewPoolState(t.Context(), created, pool.GetNewPoolStateParams{})
+	require.Error(t, err)
+	assert.Equal(t, created, early)
 
 	// other code behind the beacon: the pair is refused
 	n = newNode(t)

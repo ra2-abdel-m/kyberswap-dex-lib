@@ -73,14 +73,19 @@ func headerCall(block string, out **header) rpc.BatchElem {
 // block's or an error. The ticks are found in the pair's storage at that block alone: those set in its four bitmaps,
 // the only ones a swap walks, and those sharing their version words. No log is read: a read needs no block but the
 // latest, after a reorg as on a first read. prev is the last read, whose state a node behind it must not replace and
-// whose ticks' slots are read ahead.
-func (r *Reader) Read(ctx context.Context, pair common.Address, prev *unipoolv3.State) (*unipoolv3.State, error) {
+// whose ticks' slots are read ahead, and due the block the read must reach: a node behind it has not seen what it was
+// asked for.
+func (r *Reader) Read(ctx context.Context, pair common.Address, prev *unipoolv3.State, due uint64) (*unipoolv3.State,
+	error) {
 	var head *header
 	if err := r.batch(ctx, []rpc.BatchElem{headerCall("latest", &head)}); err != nil {
 		return nil, err
 	}
 	if head == nil {
 		return nil, errors.New("eth_getBlockByNumber: no latest block")
+	}
+	if uint64(head.Number) < due {
+		return nil, fmt.Errorf("node at block %d, behind block %d the read was asked for", head.Number, due)
 	}
 	if prev != nil && uint64(head.Number) < prev.ReadAt.Number {
 		return nil, fmt.Errorf("%w: block %d, read at %d", ErrBehind, head.Number, prev.ReadAt.Number)

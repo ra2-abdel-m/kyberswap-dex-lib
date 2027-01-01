@@ -8,9 +8,9 @@ import (
 )
 
 // gasModel is the gas a swapWithHint call adds to a route by the work the swap counts on the path the pair takes with
-// the hint the route sends. It is fitted on swaps of the deployed pairs traced through a route contract, by least
-// squared relative error with an over-estimate weighing twice an under-estimate, the routes that pull each input just
-// before its swap weighing four times those that pull every input first.
+// the hint the route sends. It is fitted on the gas the pair's code pays through a route contract on states of three
+// pairs, by least squared relative error with an over-estimate weighing twice an under-estimate, the routes that pull
+// each input just before its swap weighing four times those that pull every input first.
 type gasModel struct {
 	base, logWalls, tickLiquidation, curveRead, spotRead, dynamicFee, collected, plan, boundary float64
 	fill, freshFill, newtonStep, fastPoint, flip, newSlotFlip                                   float64
@@ -21,18 +21,27 @@ type gasModel struct {
 }
 
 var (
-	gasUnhinted = gasModel{base: 219_821, logWalls: 45_137, tickLiquidation: 42_358, curveRead: 26_622,
-		spotRead: -14_332, dynamicFee: 2_863, collected: 994, plan: 17_004, boundary: 48_859, fill: 66_545,
-		freshFill: 29_659, newtonStep: 2_568, fastPoint: 5_006, flip: 11_962, newSlotFlip: 9_976,
-		warmWall: -81_970, firstWarmWall: 26_915}
-	gasHinted = gasModel{base: 341_187, tickLiquidation: 47_754, curveRead: 18_237, spotRead: -3_454,
-		dynamicFee: 6_083, collected: 3_662, boundary: 42_668, fill: 41_912, freshFill: -17_514, newtonStep: 2_373,
-		fastPoint: 5_178, flip: 27_701, newSlotFlip: 23_199, warmWall: -21_858, firstWarmWall: -37_524}
+	gasUnhinted = gasModel{base: 204_496, logWalls: 44_526, tickLiquidation: 29_747, curveRead: 26_078,
+		spotRead: -11_887, dynamicFee: 8_943, collected: 995, plan: 16_927, boundary: 48_587, fill: 66_755,
+		freshFill: 29_998, newtonStep: 2_592, fastPoint: 5_029, flip: 12_686, newSlotFlip: 8_902,
+		warmWall: -83_313, firstWarmWall: 28_359}
+	gasHinted = gasModel{base: 324_261, tickLiquidation: 34_811, curveRead: 17_938, spotRead: -1_271,
+		dynamicFee: 14_018, collected: 3_661, boundary: 42_247, fill: 41_813, freshFill: -17_556, newtonStep: 2_394,
+		fastPoint: 5_194, flip: 27_724, newSlotFlip: 23_174, warmWall: -21_776, firstWarmWall: -37_888}
 )
 
 // accrualGas is what the interest accrual adds to either model's gas, fitted with them: once when any side's interest
-// accrued, each side whose interest accrued, and each side a liquidation plan projected from the accrued state.
-var accrualGas = struct{ once, side, projection float64 }{once: -7_880, side: 20_171, projection: 35_951}
+// accrued, and each side whose interest accrued.
+var accrualGas = struct{ once, side float64 }{once: -5_127, side: 20_072}
+
+// planGas is what planning a liquidation adds to either model's gas besides the ticks it settles: pricedTick for each
+// loan tick the plan prices, settled or not, and warmTick for each of them an earlier swap of the transaction priced
+// and left open, whose four slots are warm. A swap that commits adds commit, or laterCommit on a later swap, which
+// finds the words it writes warm; one whose walks settle nothing adds idleWalk. commit is fitted with the models; the
+// others, with them held, on swaps that plan again what an earlier one left or meet a refused plan, on 92 states
+// between the same pairs' tokens.
+var planGas = struct{ pricedTick, warmTick, commit, laterCommit, idleWalk float64 }{pricedTick: 12_701,
+	warmTick: -8_000, commit: 72_162, laterCommit: 32_996, idleWalk: 18_700}
 
 // feeGas is what the fee pots add, measured on the pair's frame: each protocol cut of the interest an accrual books,
 // each of those cuts that writes its side's fee word from zero, and the FeeSync event the pair emits once when the
@@ -41,11 +50,11 @@ var feeGas = struct{ cut, newPot, sync float64 }{cut: 3_457, newPot: 17_100, syn
 
 // laterGas is what a later swap of the transaction on the pair adds to its model's gas, besides the walls the earlier
 // swaps left warm: base for the rest of the storage they left warm, and newWay when none of them swapped this way.
-var laterGas = struct{ base, newWay float64 }{base: -166_212, newWay: 12_552}
+var laterGas = struct{ base, newWay float64 }{base: -159_742, newWay: 12_252}
 
 // curveWriteGas is what either model adds for the curve words the swap rewrites, fitted with them: the price scale
 // when the swap moves it, and each of the band's buy and sell prices it moves.
-var curveWriteGas = struct{ priceScale, bandWord float64 }{priceScale: 7_469, bandWord: 2_314}
+var curveWriteGas = struct{ priceScale, bandWord float64 }{priceScale: 8_262, bandWord: 2_427}
 
 // maxWarmWalls is the most warm walls the traced later swaps wrote: the discount per warm wall stops there.
 const maxWarmWalls = 20
@@ -61,12 +70,14 @@ const executorGas = 15_674
 type txSeen struct {
 	swapped [2]bool    // the ways it swapped, by the OUT token's index
 	walls   []sdk.Wall // the walls it wrote; appended to a copy, as clones share it
+	priced  uint32     // the loan ticks its liquidation plans priced and left open
 }
 
-// add records the swap of info.
+// add records the swap of info, whose walks settle only ticks its plan priced.
 func (t *txSeen) add(info *SwapInfo) {
 	t.swapped[info.out] = true
 	t.walls = append(t.walls[:len(t.walls):len(t.walls)], info.walls...)
+	t.priced = max(t.priced, info.priced) - info.settled
 }
 
 // swapGas is the hint to pass to the swap res on st, 0 for none, and the hop's gas with it: the work of the path the
@@ -85,10 +96,20 @@ func swapGas(st *sdk.State, tx *txSeen, tokens *[2][2]int64, out uint8, res *sdk
 		m.collected*float64(w.Collected) + m.plan*float64(w.Plans) + m.boundary*float64(w.Boundaries) +
 		m.fill*float64(w.Fills) + m.freshFill*float64(w.FreshFills) + m.newtonStep*float64(w.CurveSteps.Newton) +
 		m.fastPoint*float64(w.CurveSteps.Fast) + m.flip*float64(w.Flips) + m.newSlotFlip*float64(w.NewSlotFlips) +
-		accrualGas.side*float64(w.Accruals) + accrualGas.projection*float64(w.Projections) +
+		accrualGas.side*float64(w.Accruals) + planGas.pricedTick*float64(w.PricedTicks) +
+		planGas.warmTick*float64(min(w.PricedTicks, tx.priced)) +
 		feeGas.cut*float64(w.InterestCuts) + feeGas.newPot*float64(w.NewPotCuts)
 	if w.Accruals > 0 {
 		g += accrualGas.once
+	}
+	if w.Commits > 0 {
+		if later {
+			g += planGas.laterCommit
+		} else {
+			g += planGas.commit
+		}
+	} else if w.IdleWalks > 0 {
+		g += planGas.idleWalk
 	}
 	if w.FeeSyncs > 0 {
 		g += feeGas.sync

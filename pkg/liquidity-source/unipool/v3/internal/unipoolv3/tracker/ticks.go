@@ -132,7 +132,8 @@ func (t *tickWalk) bitmaps(w *words) (slots []uint256.Int) {
 }
 
 // assemble builds the grids and the cells from the words read (every slot slots named is read), ascending by tick. A
-// tick sharing a set tick's version word is kept when its tags or buckets are not zero, though its bits are clear.
+// tick sharing a set tick's version word is kept when its versions, tags or buckets are not zero, though its bits are
+// clear.
 func (t *tickWalk) assemble(w *words, st *unipoolv3.State) {
 	from := func(first uint256.Int) func(uint64) *uint256.Int { return w.from(&first) }
 	ticks, exec := t.ticks()

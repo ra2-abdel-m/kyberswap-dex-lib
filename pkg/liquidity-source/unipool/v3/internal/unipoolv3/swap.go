@@ -33,12 +33,14 @@ type SwapResult struct {
 
 // Work counts the steps a swap ran whose gas varies between swaps.
 type Work struct {
+	PricedTicks      uint32      // loan ticks a liquidation plan priced
 	TickLiquidations uint32      // loan ticks liquidated
+	Commits          uint32      // liquidation passes that committed
+	IdleWalks        uint32      // liquidation walks that settled no loan tick
 	Accruals         uint32      // sides whose interest accrued to lent orders
 	InterestCuts     uint32      // of their accruals, those that booked a protocol cut of the interest
 	NewPotCuts       uint32      // of those, the ones onto a side whose fee pot and booked cut were both zero
 	FeeSyncs         uint32      // marks of the fee pots for the FeeSync event, which the pair emits once if any
-	Projections      uint32      // sides a liquidation plan projected from the accrued state
 	CurveReads       uint32      // reads of the curve parameters
 	SpotReads        uint32      // reads of the committed spot
 	DynamicFees      uint32      // fee rates resolved on the curve
@@ -75,8 +77,8 @@ func (w *Work) wrote(grid uint8, tick int32) {
 const pauseSwap uint64 = 1 << 0
 
 // SwapExactIn simulates swapWithHint({amountIn, 0, isToken0Out, …}, 0) on st in a block at timestamp now, exactly as
-// the deployed pair executes it. amountIn is a uint128 and now at least st.ReadAt.Timestamp. The hint only moves where
-// the pair's search starts: any other one gives the same result.
+// the pair executes it. amountIn is a uint128 and now at least st.ReadAt.Timestamp. The hint only moves where the pair's
+// search starts: any other one gives the same result.
 //
 // It never writes st: the result's Post is the state after the swap. On a swap the pair refuses, the error is the
 // *revert.Error the pair reverts with; revert.ErrInternal wraps a defect of the port, never a refusal of the pair.
@@ -149,11 +151,11 @@ func (x *call) swap(isToken0Out bool, amountIn *uint256.Int, res *SwapResult) {
 		revert.Throw(revert.ErrUniPoolPairInvalidAmount)
 	}
 	// settle the liquidation backlog first; parked fence on the OUT side only
-	x.stabilizeEntryFencedOut(isToken0Out)
+	x.stabilizeSwapEntry(isToken0Out)
 	out, in := sides(isToken0Out)
 
-	// uint24 totalSwapFeePips = Fees.swapFeePips(s, params.isToken0Out, params.amountIn)
-	totalSwapFeePips := x.swapFeePips(isToken0Out, amountIn)
+	// uint24 totalSwapFeePips = _swapFeePips(s, params.isToken0Out, params.amountIn)
+	totalSwapFeePips := x.resolveSwapFeePips(isToken0Out, amountIn)
 	// uint256 net = uint256(params.amountIn) * (PIPS - totalSwapFeePips) / PIPS
 	rate := word(uint64(totalSwapFeePips))
 	keep := fp.Sub(fp.PIPS, &rate)
@@ -181,6 +183,31 @@ func (x *call) swap(isToken0Out bool, amountIn *uint256.Int, res *SwapResult) {
 	emitSwap(&sw)
 	// the plan counts in-path walls filled, at most maxFillTicks (a uint16): the cast keeps it whole
 	res.KStar = uint16(sw.Plan)
+}
+
+// stabilizeSwapEntry is the swap's preamble: stabilizeEntryFencedOut with a loan open on either side, else the accrual
+// alone, which leaves neither side parked.
+//
+// port of UniPoolPairSwap._stabilizeEntryFencedOut.
+func (x *call) stabilizeSwapEntry(isToken0Out bool) {
+	if x.hasLoans(0) || x.hasLoans(1) {
+		x.stabilizeEntryFencedOut(isToken0Out)
+		return
+	}
+	x.updateState()
+	x.s.Tx.Parked = [2]bool{}
+}
+
+// resolveSwapFeePips is the total fee rate of the swap: the amount-independent one where the pair has it, else
+// swapFeePips.
+//
+// port of UniPoolPairSwap._swapFeePips.
+func (x *call) resolveSwapFeePips(isToken0Out bool, amountIn *uint256.Int) uint32 {
+	static, totalSwapFeePips := x.staticSwapFeePips()
+	if !static {
+		totalSwapFeePips = x.swapFeePips(isToken0Out, amountIn)
+	}
+	return totalSwapFeePips
 }
 
 // emitSwap is the Swap event's two checked expressions, in their order: the maker fee's cast, then wallOut's

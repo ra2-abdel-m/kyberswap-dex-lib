@@ -24,8 +24,8 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/testutil"
 )
 
-// chainCase is a pair's state, the live one at a block or one real calls reach on a fork of the chain, and what the
-// deployed pair did with the swaps of some transactions on it.
+// chainCase is a pair's state, a live one at a block or one real calls reach on a fork of the chain, and what the pair's
+// code does with the swaps of some transactions on it.
 type chainCase struct {
 	Name string
 	Pool entity.Pool
@@ -49,11 +49,12 @@ func (c *chainCase) simulator(t testing.TB) *PoolSimulator {
 	return sim
 }
 
-// tracked is p as the tracker of testConfig leaves it: the state read, and the config's gas skew of its tokens.
+// tracked is p as the tracker of testConfig leaves it: the state, the code hash it is read for, which the recorded pools
+// do not repeat, and the config's gas skew of its tokens.
 func tracked(t testing.TB, p entity.Pool) entity.Pool {
 	var extra Extra
 	require.NoError(t, json.Unmarshal([]byte(p.Extra), &extra))
-	extra.TokenGasSkew = testConfig().pairGasSkew(p.Tokens)
+	extra.Codehash, extra.TokenGasSkew = sdk.ImplementationCodehash, testConfig().pairGasSkew(p.Tokens)
 	raw, err := json.Marshal(extra)
 	require.NoError(t, err)
 	p.Extra = string(raw)
@@ -85,9 +86,9 @@ func amountOutParams(sim *PoolSimulator, token0Out bool, amountIn string) pool.C
 	return pool.CalcAmountOutParams{TokenAmountIn: pool.TokenAmount{Token: in, Amount: amount}, TokenOut: out}
 }
 
-// Each swap returns the deployed pair's output, or its revert, and UpdateBalance leaves the state the pair left: the
-// next swap of the transaction starts from it.
-func TestPoolSimulator_MatchesTheDeployedPair(t *testing.T) {
+// Each swap returns the pair's output, or its revert, and UpdateBalance leaves the state the pair left: the next swap of
+// the transaction starts from it. CalcAmountIn answers each output with an input that delivers it.
+func TestPoolSimulator_MatchesThePair(t *testing.T) {
 	t.Parallel()
 	for _, c := range chainCases(t) {
 		t.Run(c.Name, func(t *testing.T) {
@@ -109,6 +110,7 @@ func TestPoolSimulator_MatchesTheDeployedPair(t *testing.T) {
 					}
 					require.NoError(t, err, at)
 					require.Equal(t, swap.AmountOut, res.TokenAmountOut.Amount.String(), at)
+					exactOutDelivers(t, sim, params.TokenAmountIn.Token, *res.TokenAmountOut, at)
 					sim.UpdateBalance(pool.UpdateBalanceParams{TokenAmountIn: params.TokenAmountIn,
 						TokenAmountOut: *res.TokenAmountOut, Fee: *res.Fee, SwapInfo: res.SwapInfo})
 					for path, value := range swap.State {
@@ -145,10 +147,31 @@ func hintChangesNothing(t *testing.T, sim *PoolSimulator, token0Out bool, amount
 	require.JSONEq(t, string(a), string(b), at)
 }
 
-// The gas estimate against what a route paid for each swap, each input pulled just before its swap, on states of the
-// three pairs none of which the estimate was fitted on, the first swaps of the transactions and the later ones apart: on
-// this fixture, each median reads at most 1% high and 3% low, half of the estimates are within 3% of the gas paid, at
-// most 2% read more than 10% high and 3% more than 15% low, and none is 30% off.
+// exactOutDelivers checks that the input CalcAmountIn answers for want delivers it whole while one unit less does not,
+// and that it comes with the gas, the fee and the state after of that input's own swap.
+func exactOutDelivers(t *testing.T, sim *PoolSimulator, tokenIn string, want pool.TokenAmount, at string) {
+	in, err := sim.CalcAmountIn(pool.CalcAmountInParams{TokenAmountOut: want, TokenIn: tokenIn})
+	require.NoError(t, err, at)
+	require.Nil(t, in.RemainingTokenAmountOut, at)
+	swapped, err := sim.CalcAmountOut(pool.CalcAmountOutParams{TokenAmountIn: *in.TokenAmountIn, TokenOut: want.Token})
+	require.NoError(t, err, at)
+	require.GreaterOrEqual(t, swapped.TokenAmountOut.Amount.Cmp(want.Amount), 0, at)
+	less := pool.TokenAmount{Token: tokenIn, Amount: new(big.Int).Sub(in.TokenAmountIn.Amount, big.NewInt(1))}
+	if short, err := sim.CalcAmountOut(pool.CalcAmountOutParams{TokenAmountIn: less, TokenOut: want.Token}); err == nil {
+		require.Negative(t, short.TokenAmountOut.Amount.Cmp(want.Amount), at)
+	}
+	require.Equal(t, swapped.Gas, in.Gas, at)
+	require.Equal(t, swapped.Fee, in.Fee, at)
+	a, b := sim.CloneState().(*PoolSimulator), sim.CloneState().(*PoolSimulator)
+	a.UpdateBalance(pool.UpdateBalanceParams{SwapInfo: swapped.SwapInfo})
+	b.UpdateBalance(pool.UpdateBalanceParams{SwapInfo: in.SwapInfo})
+	require.Equal(t, stateValues(t, a), stateValues(t, b), at)
+}
+
+// The gas estimate against what a route paid for each swap, each input pulled just before its swap, on states between
+// the tokens of the three pairs, none of which the estimate was fitted on, the first swaps of the transactions and the
+// later ones apart: on this fixture, no median reads high nor more than 3% low, half of the estimates are within 3% of
+// the gas paid, and none is 10% off.
 func TestPoolSimulator_Gas(t *testing.T) {
 	t.Parallel()
 	var first, later []float64
@@ -164,7 +187,7 @@ func TestPoolSimulator_Gas(t *testing.T) {
 				require.NoError(t, err, at)
 				require.Equal(t, swap.AmountOut, res.TokenAmountOut.Amount.String(), at)
 				e := float64(res.Gas)/float64(swap.Gas) - 1
-				assert.True(t, -0.3 < e && e < 0.3, "%s: estimated %d, paid %d", at, res.Gas, swap.Gas)
+				assert.True(t, -0.1 < e && e < 0.1, "%s: estimated %d, paid %d", at, res.Gas, swap.Gas)
 				if j == 0 {
 					first = append(first, e)
 				} else {
@@ -177,24 +200,16 @@ func TestPoolSimulator_Gas(t *testing.T) {
 	}
 	for name, errs := range map[string][]float64{"first swaps": first, "later swaps": later} {
 		misses := make([]float64, len(errs))
-		var high, low int
 		for i, e := range errs {
 			misses[i] = math.Abs(e)
-			if e > 0.10 {
-				high++
-			} else if e < -0.15 {
-				low++
-			}
 		}
 		slices.Sort(errs)
 		slices.Sort(misses)
-		median, n := errs[len(errs)/2], float64(len(errs))
-		t.Logf("%s: %d, median %.4f, median miss %.4f, %.4f more than 10%% high, %.4f more than 15%% low", name, len(errs),
-			median, misses[len(misses)/2], float64(high)/n, float64(low)/n)
-		assert.True(t, -0.03 <= median && median <= 0.01, "%s: median error %.4f", name, median)
-		assert.Less(t, misses[len(misses)/2], 0.03, "%s: median miss", name)
-		assert.LessOrEqual(t, float64(high)/n, 0.02, "%s: more than 10%% high", name)
-		assert.LessOrEqual(t, float64(low)/n, 0.03, "%s: more than 15%% low", name)
+		n := len(errs)
+		t.Logf("%s: %d, median %.4f, median miss %.4f, from %.4f to %.4f", name, n, errs[n/2], misses[n/2], errs[0],
+			errs[n-1])
+		assert.True(t, -0.03 <= errs[n/2] && errs[n/2] <= 0, "%s: median error %.4f", name, errs[n/2])
+		assert.Less(t, misses[n/2], 0.03, "%s: median miss", name)
 	}
 }
 
@@ -388,9 +403,12 @@ func TestPoolSimulator_Refusals(t *testing.T) {
 	_, err = sim.CalcAmountOut(params)
 	assert.ErrorIs(t, err, revert.ErrOutputNotHeld)
 
-	p := c.Pool
-	p.Extra = strings.Replace(p.Extra, `"codehash":"0xd1`, `"codehash":"0xd2`, 1)
+	// a state read for other code, one that does not name its code, and no state
+	p := tracked(t, c.Pool)
+	p.Extra = strings.Replace(p.Extra, sdk.ImplementationCodehash, sdk.ProxyCodehash, 1)
 	_, err = NewPoolSimulator(p)
+	assert.ErrorIs(t, err, ErrUnsupportedImplementation)
+	_, err = NewPoolSimulator(c.Pool)
 	assert.ErrorIs(t, err, ErrUnsupportedImplementation)
 	p.Extra = "{}"
 	_, err = NewPoolSimulator(p)

@@ -109,6 +109,18 @@ func (x *call) sweepBasis(c *curve.State, isToken0Out bool) (basis curve.State, 
 	return basis, reserveD, spotOk, spot
 }
 
+// sweepBasisOnStoredCurve is sweepBasis on the stored curve and band (the swap's entry advanced it in this block, where
+// previewBand returns it unchanged); anchored is whether the basis prices on reserves other than the committed ones.
+//
+// port of UniPoolPairPriceEma.sweepBasisOnStoredCurve.
+func (x *call) sweepBasisOnStoredCurve(isToken0Out bool) (basis curve.State, reserveD uint256.Int, spotOk bool,
+	spot uint256.Int, anchored bool) {
+	raw := x.curveState()
+	basis, reserveD, spotOk, spot = x.sweepBasis(&raw, isToken0Out)
+	anchored = !basis.Reserve0.Eq(&raw.Reserve0) || !basis.Reserve1.Eq(&raw.Reserve1)
+	return basis, reserveD, spotOk, spot, anchored
+}
+
 // spotWad is the live marginal spot on the committed reserves, rounded down; it reverts CryptoSwapInvalidInput on an
 // unpriceable curve.
 //

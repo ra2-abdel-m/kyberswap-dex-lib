@@ -9,8 +9,8 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/unipool/v3/internal/unipoolv3/supplyindex"
 )
 
-// UniPoolPairLiquidate: the liquidations due before a swap. stabilizeEntryFencedOut is the swap's entry: the accrual, the
-// bounded liquidation passes, then the refusal of an output side left with parked liquidations.
+// UniPoolPairLiquidate: the liquidations due before a swap. stabilizeEntryFencedOut is the swap's entry while a loan is
+// open: the accrual, the bounded liquidation passes, then the refusal of an output side left with parked liquidations.
 //
 // The Solidity memory structs are passed by pointer where an internal call shares them, and by value where the source
 // copies them.
@@ -94,7 +94,8 @@ type gateBasis struct {
 	SeniorBook                                                                       bool
 }
 
-// gateContext is UniPoolPairLiquidate.GateContext: one side's domain-gate context.
+// gateContext is UniPoolPairLiquidate.GateContext: one side's domain-gate context. Armed is whether the domain stage
+// runs, on a side's threshold that priced; the absorption stage runs on every walk.
 type gateContext struct {
 	Armed, IsToken0                  bool
 	BaseBorrowed, BaseCollateral     uint256.Int // uint128
@@ -120,9 +121,10 @@ type planSolves struct {
 	RebasedReserve0, RebasedReserve1 uint256.Int // uint128
 }
 
-// stabilizeEntryFencedOut is the swap's preamble: the accrual, the bounded settle, and the fence that refuses a swap
-// taking OUT a side the walk left parked (LiquidationParked). A first pass whose summed spend reaches the budget
-// re-reads each side's due ticks at the commit, so the other side's spend never opens this side's fence.
+// stabilizeEntryFencedOut is the preamble of a swap on a pair with a loan open: the accrual, the bounded settle, and the
+// fence that refuses a swap taking OUT a side the walk left parked (LiquidationParked). A first pass whose summed spend
+// reaches the budget re-reads each side's due ticks at the commit, so the other side's spend never opens this side's
+// fence.
 //
 // port of UniPoolPairLiquidate.stabilizeEntryFencedOut.
 func (x *call) stabilizeEntryFencedOut(isToken0Out bool) {
@@ -273,7 +275,7 @@ func (x *call) parkTicksDueAtCommit(result *liquidationResult) (status curve.Pri
 }
 
 // seededEntryTicks are the thresholds entryTicks prices at the committed reserves, from the due check's solve: a
-// side's gate arms only with a loan open and the reserves Priced.
+// side's domain stage arms only with a loan open and the reserves Priced.
 //
 // port of UniPoolPairLiquidate._seededEntryTicks.
 func (x *call) seededEntryTicks(status curve.Priceability, tick0, tick1 int32) (entry entryTicks) {
@@ -308,8 +310,8 @@ func (x *call) rebasedEntry(solves *planSolves) (entry entryTicks) {
 }
 
 // entryTicks are both sides' thresholds at result's reserves (int24.min for a side without loans): each side's
-// lending tick, or its orientation sentinel on an OutOfRatio curve; a side's gate arms only on a Priced threshold.
-// solve is the raw solve they priced off, unknown when no side has loans.
+// lending tick, or its orientation sentinel on an OutOfRatio curve; a side's domain stage arms only on a Priced
+// threshold. solve is the raw solve they priced off, unknown when no side has loans.
 //
 // port of UniPoolPairLiquidate._entryTicks.
 func (x *call) entryTicks(result *liquidationResult) (entry entryTicks, solve curveSolve) {
@@ -476,6 +478,8 @@ func (x *call) processLiquidation(isToken0 bool, maxIter *uint256.Int, currentTi
 	lastLiquidatedTick = x.liquidateTicksLoop(side, &gate, maxIter, due, &effects, result)
 	if lastLiquidatedTick != maxInt24 {
 		x.writeWalkLedger(side, 1-side, &effects)
+	} else {
+		x.work.IdleWalks++
 	}
 	return lastLiquidatedTick
 }
@@ -515,37 +519,43 @@ func projectedGateBasis(pass *previewPass, isToken0 bool) (basis gateBasis) {
 	return basis
 }
 
-// buildGateContext is one walk's domain-gate context at result's reserves; zero but isToken0 while disarmed.
+// buildGateContext is one walk's domain-gate context at result's reserves; the curve terms, which only the domain stage
+// reads, are zero while disarmed.
 //
 // port of UniPoolPairLiquidate._buildGateContext.
 func (x *call) buildGateContext(isToken0, armed bool, result *liquidationResult, basis *gateBasis) (gate gateContext) {
+	// the absorption stage needs no price, so it binds a disarmed walk too
 	gate.IsToken0 = isToken0
-	if !armed {
-		return gate
-	}
-	gate.Armed = true
 	gate.Basis = *basis
+	gate.SeniorBook = basis.SeniorBook
 	if isToken0 {
 		gate.BaseBorrowed, gate.BaseCollateral = result.Reserve0, result.Reserve1
 	} else {
 		gate.BaseBorrowed, gate.BaseCollateral = result.Reserve1, result.Reserve0
 	}
+	if !armed {
+		return gate
+	}
+	gate.Armed = true
 	p := &x.s.Pair
 	gate.Precision0 = word(p.Precision0)
 	gate.Precision1 = word(p.Precision1)
 	gate.PriceScale = p.PriceScale
-	gate.SeniorBook = basis.SeniorBook
 	return gate
 }
 
 // gateAdmitsTick is whether the domain gate admits settling one more tick: the projected write-down fits the
-// reserve, and the projected balances clear the solve's cheap acceptance (MIN_X, MAX_X, MIN_X_RATIO).
+// reserve, and on an armed walk the projected balances clear the solve's cheap acceptance (MIN_X, MAX_X, MIN_X_RATIO).
 //
 // port of UniPoolPairLiquidate._gateAdmitsTick.
 func gateAdmitsTick(gate *gateContext, effects *liquidationEffects, td *TickData) bool {
 	decrease, absorbs := absorbsTick(gate, effects, td)
 	if !absorbs {
 		return false
+	}
+	// disarmed: an already-unpriceable state has no domain left to protect
+	if !gate.Armed {
+		return true
 	}
 	borrowedAfter := fp.Sub(&gate.BaseBorrowed, &decrease)
 	collateralAfter := fp.Add(&gate.BaseCollateral, &effects.IncreaseCollateralReserve)
@@ -784,7 +794,6 @@ func previewCommit(result *liquidationResult, pass *previewPass, effects0, effec
 //
 // port of UniPoolPairLiquidate._seedProjection.
 func (x *call) seedProjection(side uint8) (p sideProjection) {
-	x.work.Projections++
 	t := &x.s.Token[side]
 	p.SupplyIndex, p.InterestMultiplier = t.SupplyIndex, t.InterestMultiplier
 	p.UnrealizedInterestCut = fp.Min(&t.UnrealizedInterestCut, &t.ProtocolFeesAccumulated)
@@ -922,14 +931,14 @@ func (x *call) computeLiquidation(isToken0 bool, maxIter *uint256.Int, currentTi
 	}
 	basis := projectedGateBasis(pass, isToken0)
 	gate := x.buildGateContext(isToken0, armed, result, &basis)
-	lastTick = computeTicksLoop(&gate, maxIter, due, &effects, result)
+	lastTick = x.computeTicksLoop(&gate, maxIter, due, &effects, result)
 	return lastTick, effects
 }
 
 // computeTicksLoop is the view twin of liquidateTicksLoop, stop for stop.
 //
 // port of UniPoolPairLiquidate._computeTicksLoop.
-func computeTicksLoop(gate *gateContext, maxIter *uint256.Int, due LoanGrid, effects *liquidationEffects,
+func (x *call) computeTicksLoop(gate *gateContext, maxIter *uint256.Int, due LoanGrid, effects *liquidationEffects,
 	result *liquidationResult) (lastTick int32) {
 	lastTick = maxInt24
 	var iterations uint256.Int
@@ -937,6 +946,7 @@ func computeTicksLoop(gate *gateContext, maxIter *uint256.Int, due LoanGrid, eff
 		if !iterations.IsZero() && !iterations.Lt(maxIter) {
 			break
 		}
+		x.work.PricedTicks++
 		if !computeTickLiquidation(gate, &due[i].Data, effects) {
 			break
 		}
@@ -1016,7 +1026,7 @@ func updateStateAndResult(isToken0 bool, liquidatedTicks *uint256.Int, effects *
 //
 // port of UniPoolPairLiquidate._computeTickLiquidation.
 func computeTickLiquidation(gate *gateContext, td *TickData, effects *liquidationEffects) bool {
-	if gate.Armed && !gateAdmitsTick(gate, effects, td) {
+	if !gateAdmitsTick(gate, effects, td) {
 		return false
 	}
 	accumulateTick(effects, td)
@@ -1029,10 +1039,10 @@ func computeTickLiquidation(gate *gateContext, td *TickData, effects *liquidatio
 //
 // port of UniPoolPairLiquidate._processTickLiquidation.
 func (x *call) processTickLiquidation(gate *gateContext, td *TickData, effects *liquidationEffects) bool {
-	x.work.TickLiquidations++
-	if gate.Armed && !gateAdmitsTick(gate, effects, td) {
+	if !gateAdmitsTick(gate, effects, td) {
 		return false
 	}
+	x.work.TickLiquidations++
 	accumulateTick(effects, td)
 	settleTickLedger(&td.ScaledDebt, effects)
 	return true
