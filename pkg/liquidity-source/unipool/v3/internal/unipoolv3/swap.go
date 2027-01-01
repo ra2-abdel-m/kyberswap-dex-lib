@@ -33,12 +33,14 @@ type SwapResult struct {
 
 // Work counts the steps a swap ran whose gas varies between swaps.
 type Work struct {
+	PricedTicks      uint32      // loan ticks a liquidation plan priced
 	TickLiquidations uint32      // loan ticks liquidated
+	Commits          uint32      // liquidation passes that committed
+	IdleWalks        uint32      // liquidation walks that settled no loan tick
 	Accruals         uint32      // sides whose interest accrued to lent orders
 	InterestCuts     uint32      // of their accruals, those that booked a protocol cut of the interest
 	NewPotCuts       uint32      // of those, the ones onto a side whose fee pot and booked cut were both zero
 	FeeSyncs         uint32      // marks of the fee pots for the FeeSync event, which the pair emits once if any
-	Projections      uint32      // sides a liquidation plan projected from the accrued state
 	CurveReads       uint32      // reads of the curve parameters
 	SpotReads        uint32      // reads of the committed spot
 	DynamicFees      uint32      // fee rates resolved on the curve

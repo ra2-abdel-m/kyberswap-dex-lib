@@ -33,7 +33,9 @@ type SwapInfo struct {
 	// post is the pair's state after the swap, in the same transaction, and now the block time the swap ran at.
 	post *sdk.State
 	now  uint64
-	// out is the OUT token index. walls records the walls written for gas accounting on later swaps.
-	out   uint8
-	walls []sdk.Wall
+	// out is the OUT token index. walls records the walls written, priced and settled how many loan ticks the swap's
+	// liquidation plan priced and its walks settled, for gas accounting on later swaps.
+	out             uint8
+	walls           []sdk.Wall
+	priced, settled uint32
 }

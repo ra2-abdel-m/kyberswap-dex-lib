@@ -478,6 +478,8 @@ func (x *call) processLiquidation(isToken0 bool, maxIter *uint256.Int, currentTi
 	lastLiquidatedTick = x.liquidateTicksLoop(side, &gate, maxIter, due, &effects, result)
 	if lastLiquidatedTick != maxInt24 {
 		x.writeWalkLedger(side, 1-side, &effects)
+	} else {
+		x.work.IdleWalks++
 	}
 	return lastLiquidatedTick
 }
@@ -792,7 +794,6 @@ func previewCommit(result *liquidationResult, pass *previewPass, effects0, effec
 //
 // port of UniPoolPairLiquidate._seedProjection.
 func (x *call) seedProjection(side uint8) (p sideProjection) {
-	x.work.Projections++
 	t := &x.s.Token[side]
 	p.SupplyIndex, p.InterestMultiplier = t.SupplyIndex, t.InterestMultiplier
 	p.UnrealizedInterestCut = fp.Min(&t.UnrealizedInterestCut, &t.ProtocolFeesAccumulated)
@@ -930,14 +931,14 @@ func (x *call) computeLiquidation(isToken0 bool, maxIter *uint256.Int, currentTi
 	}
 	basis := projectedGateBasis(pass, isToken0)
 	gate := x.buildGateContext(isToken0, armed, result, &basis)
-	lastTick = computeTicksLoop(&gate, maxIter, due, &effects, result)
+	lastTick = x.computeTicksLoop(&gate, maxIter, due, &effects, result)
 	return lastTick, effects
 }
 
 // computeTicksLoop is the view twin of liquidateTicksLoop, stop for stop.
 //
 // port of UniPoolPairLiquidate._computeTicksLoop.
-func computeTicksLoop(gate *gateContext, maxIter *uint256.Int, due LoanGrid, effects *liquidationEffects,
+func (x *call) computeTicksLoop(gate *gateContext, maxIter *uint256.Int, due LoanGrid, effects *liquidationEffects,
 	result *liquidationResult) (lastTick int32) {
 	lastTick = maxInt24
 	var iterations uint256.Int
@@ -945,6 +946,7 @@ func computeTicksLoop(gate *gateContext, maxIter *uint256.Int, due LoanGrid, eff
 		if !iterations.IsZero() && !iterations.Lt(maxIter) {
 			break
 		}
+		x.work.PricedTicks++
 		if !computeTickLiquidation(gate, &due[i].Data, effects) {
 			break
 		}
@@ -1037,10 +1039,10 @@ func computeTickLiquidation(gate *gateContext, td *TickData, effects *liquidatio
 //
 // port of UniPoolPairLiquidate._processTickLiquidation.
 func (x *call) processTickLiquidation(gate *gateContext, td *TickData, effects *liquidationEffects) bool {
-	x.work.TickLiquidations++
 	if !gateAdmitsTick(gate, effects, td) {
 		return false
 	}
+	x.work.TickLiquidations++
 	accumulateTick(effects, td)
 	settleTickLedger(&td.ScaledDebt, effects)
 	return true

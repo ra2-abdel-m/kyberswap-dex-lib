@@ -168,10 +168,10 @@ func exactOutDelivers(t *testing.T, sim *PoolSimulator, tokenIn string, want poo
 	require.Equal(t, stateValues(t, a), stateValues(t, b), at)
 }
 
-// The gas estimate against what a route paid for each swap, each input pulled just before its swap, on states of the
-// three pairs none of which the estimate was fitted on, the first swaps of the transactions and the later ones apart: on
-// this fixture, no median reads high nor more than 3% low, half of the estimates are within 3% of the gas paid, at most
-// 2% read more than 10% high and 3% more than 15% low, and none is 30% off.
+// The gas estimate against what a route paid for each swap, each input pulled just before its swap, on states between
+// the tokens of the three pairs, none of which the estimate was fitted on, the first swaps of the transactions and the
+// later ones apart: on this fixture, no median reads high nor more than 3% low, half of the estimates are within 3% of
+// the gas paid, and none is 10% off.
 func TestPoolSimulator_Gas(t *testing.T) {
 	t.Parallel()
 	var first, later []float64
@@ -187,7 +187,7 @@ func TestPoolSimulator_Gas(t *testing.T) {
 				require.NoError(t, err, at)
 				require.Equal(t, swap.AmountOut, res.TokenAmountOut.Amount.String(), at)
 				e := float64(res.Gas)/float64(swap.Gas) - 1
-				assert.True(t, -0.3 < e && e < 0.3, "%s: estimated %d, paid %d", at, res.Gas, swap.Gas)
+				assert.True(t, -0.1 < e && e < 0.1, "%s: estimated %d, paid %d", at, res.Gas, swap.Gas)
 				if j == 0 {
 					first = append(first, e)
 				} else {
@@ -200,24 +200,16 @@ func TestPoolSimulator_Gas(t *testing.T) {
 	}
 	for name, errs := range map[string][]float64{"first swaps": first, "later swaps": later} {
 		misses := make([]float64, len(errs))
-		var high, low int
 		for i, e := range errs {
 			misses[i] = math.Abs(e)
-			if e > 0.10 {
-				high++
-			} else if e < -0.15 {
-				low++
-			}
 		}
 		slices.Sort(errs)
 		slices.Sort(misses)
-		median, n := errs[len(errs)/2], float64(len(errs))
-		t.Logf("%s: %d, median %.4f, median miss %.4f, %.4f more than 10%% high, %.4f more than 15%% low", name, len(errs),
-			median, misses[len(misses)/2], float64(high)/n, float64(low)/n)
-		assert.True(t, -0.03 <= median && median <= 0, "%s: median error %.4f", name, median)
-		assert.Less(t, misses[len(misses)/2], 0.03, "%s: median miss", name)
-		assert.LessOrEqual(t, float64(high)/n, 0.02, "%s: more than 10%% high", name)
-		assert.LessOrEqual(t, float64(low)/n, 0.03, "%s: more than 15%% low", name)
+		n := len(errs)
+		t.Logf("%s: %d, median %.4f, median miss %.4f, from %.4f to %.4f", name, n, errs[n/2], misses[n/2], errs[0],
+			errs[n-1])
+		assert.True(t, -0.03 <= errs[n/2] && errs[n/2] <= 0, "%s: median error %.4f", name, errs[n/2])
+		assert.Less(t, misses[n/2], 0.03, "%s: median miss", name)
 	}
 }
 
